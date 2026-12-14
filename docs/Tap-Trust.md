@@ -93,6 +93,9 @@ brew untrust user/repository
 brew untrust --formula user/repository/formula
 ```
 
+Homebrew records with a trusted tap or formula that its tap [said that it attests every bottle](Bottles.md#attestations-for-third-party-taps) and refuses its unattested bottles from then on.
+`brew untrust` forgets that record with the trust, so trusting the tap or formula again accepts that the tap has stopped attesting.
+
 An untrusted tap is not loaded when tap trust is required unless you explicitly install a fully qualified formula or cask from that tap.
 If you trust only a specific formula, cask or command, Homebrew may load that item without trusting the rest of its tap.
 

@@ -93,11 +93,22 @@ RSpec.describe Homebrew::DevCmd::Verify do
 
     it "only warns about a bottle that has no attestation and is for a system that needs none" do
       allow(bottle).to receive(:tag).and_return(Utils::Bottles::Tag.from_symbol(:big_sur))
+      allow(Homebrew::Attestation).to receive(:bottle_tap).and_return(CoreTap.instance)
       allow(Homebrew::Attestation).to receive(:check_formula_attestation)
         .and_raise(Homebrew::Attestation::MissingAttestationError, "attestation not found")
 
       expect { command.run }
-        .to output(/Warning: .* has no attestation, which bottles for big_sur do not need\./).to_stderr
+        .to output(/Warning: .* has no attestation, which a bottle of its tap for big_sur does not need\./).to_stderr
+    end
+
+    it "only warns about a bottle that has no attestation from a third-party tap that does not attest" do
+      allow(Homebrew::Attestation).to receive(:bottle_tap).and_return(Tap.fetch("thirdparty", "tap"))
+      allow(Homebrew::Attestation).to receive(:check_formula_attestation)
+        .and_raise(Homebrew::Attestation::MissingAttestationError, "attestation not found")
+
+      expect { command.run }
+        .to output(/Warning: .* has no attestation, which a bottle of its tap for arm64_linux does not need\./)
+        .to_stderr
     end
 
     it "fetches the index and then the manifest it lists before verifying the bottle", :aggregate_failures do

@@ -23,6 +23,11 @@ module Homebrew
     }.freeze, T::Hash[Symbol, Symbol])
     private_constant :SETTING_KEYS
 
+    # Where the trust entries of a type that were seen to attest their bottles are recorded. Such a
+    # record lasts as long as its trust entry, so that only the user can accept a tap that stops attesting.
+    ATTESTED_KEYS = T.let({ tap: "attestedtaps", formula: "attestedformulae" }.freeze, T::Hash[Symbol, String])
+    private_constant :ATTESTED_KEYS
+
     sig { params(type: Symbol, name: T.any(String, Tap)).returns(T::Boolean) }
     def self.trust!(type, name)
       if name.is_a?(Tap)
@@ -38,6 +43,15 @@ module Homebrew
         next false if entries.include?(name)
 
         store[key] = (entries + [name]).sort
+        # A tap that says that it attests when it is trusted is held to it from then on.
+        Tap.installed.each do |tap|
+          attestable_entries(store, tap, name.rpartition("/").last).each do |attested_key, attested|
+            # Only the tap of the new entry is read, so that no other tap's file can stop it being trusted.
+            next if attested.exclude?(name) || !tap.attestations_required?
+
+            store[attested_key] = (store.fetch(attested_key, []) | [name]).sort
+          end
+        end
         write_trust_store(store)
         true
       end
@@ -65,10 +79,54 @@ module Homebrew
         else
           store[key] = entries.sort
         end
+        if (attested_key = ATTESTED_KEYS[type])
+          store[attested_key] = store.fetch(attested_key, []) - entries_to_delete
+          store.delete(attested_key) if store.fetch(attested_key).empty?
+        end
         write_trust_store(store)
         true
       end
     end
+
+    # Record that `tap` said that it attests every bottle, with the trust entries that cover `formula_name`.
+    sig { params(tap: Tap, formula_name: String).void }
+    def self.attested!(tap, formula_name)
+      unrecorded = lambda do |store|
+        attestable_entries(store, tap, formula_name).to_h { |key, entries| [key, entries - store.fetch(key, [])] }
+                                                    .reject { |_, entries| entries.empty? }
+      end
+      # Nothing is written, nor a lock taken, for a tap that is loaded without trust entries or is recorded.
+      return if unrecorded.call(trust_store).empty?
+
+      with_trust_store_lock do
+        store = trust_store
+        unrecorded.call(store).each { |key, entries| store[key] = (store.fetch(key, []) + entries).sort }
+        write_trust_store(store)
+      end
+    end
+
+    # Whether a trust entry that covers `formula_name` of `tap` records that the tap attested every bottle.
+    sig { params(tap: Tap, formula_name: String).returns(T::Boolean) }
+    def self.attested?(tap, formula_name)
+      store = trust_store
+      attestable_entries(store, tap, formula_name).any? { |key, entries| entries.intersect?(store.fetch(key, [])) }
+    end
+
+    sig {
+      params(store: T::Hash[String, T::Array[String]], tap: Tap, formula_name: String)
+        .returns(T::Hash[String, T::Array[String]])
+    }
+    def self.attestable_entries(store, tap, formula_name)
+      formula_suffix = "/#{normalise_name(formula_name)}"
+      {
+        ATTESTED_KEYS.fetch(:tap)     => store.fetch(setting_key(:tap), []).select { tap.matches_reference?(it) },
+        ATTESTED_KEYS.fetch(:formula) => store.fetch(setting_key(:formula), []).select do |entry|
+          tap_reference = entry.delete_suffix(formula_suffix)
+          tap_reference != entry && (tap_reference == tap.name || tap.matches_reference?(tap_reference))
+        end,
+      }
+    end
+    private_class_method :attestable_entries
 
     sig { params(name: String, remote: T.nilable(String)).returns(T::Boolean) }
     def self.invalidate_tap_references!(name, remote: nil)
@@ -154,6 +212,7 @@ module Homebrew
       with_trust_store_lock do
         store = trust_store
         store.delete(setting_key(type))
+        store.delete(ATTESTED_KEYS.fetch(type)) if ATTESTED_KEYS.key?(type)
         write_trust_store(store)
       end
     end
@@ -171,6 +230,11 @@ module Homebrew
       end
 
       with_trust_store_lock do
+        # An entry that stays trusted stays recorded as having attested its bottles.
+        ATTESTED_KEYS.each do |type, attested_key|
+          attested = trust_store.fetch(attested_key, []) & store.fetch(setting_key(type), [])
+          store[attested_key] = attested if attested.present?
+        end
         write_trust_store(store)
       end
     end

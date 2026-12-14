@@ -27,6 +27,85 @@ RSpec.describe Homebrew::Trust, :trust_store do
     FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty"
   end
 
+  describe "the record that a tap attested its bottles" do
+    sig { returns(Tap) }
+    def foo_tap = Tap.fetch("thirdparty", "foo")
+
+    after { FileUtils.rm_rf HOMEBREW_TAP_DIRECTORY/"thirdparty" }
+
+    it "is kept with the trust in the tap" do
+      described_class.trust!(:tap, "thirdparty/foo")
+      described_class.attested!(foo_tap, "bar")
+
+      expect(described_class.attested?(foo_tap, "bar")).to be(true)
+    end
+
+    it "is kept with the trust in a single formula, for that formula alone" do
+      described_class.trust!(:formula, "thirdparty/foo/bar")
+      described_class.attested!(foo_tap, "bar")
+
+      expect(["bar", "baz"].map { described_class.attested?(foo_tap, it) }).to eq([true, false])
+    end
+
+    test_each_hash({ "a tap" => [:tap, "thirdparty/foo"], "a formula" => [:formula, "thirdparty/foo/bar"] }) do
+      |trusted, (type, name)|
+      it "is made when #{trusted} is trusted whose installed tap says that it attests" do
+        foo_tap.path.mkpath
+        (foo_tap.path/Tap::HOMEBREW_TAP_ATTESTATIONS_FILE).write('{ "required": true }')
+        described_class.trust!(type, name)
+
+        expect(described_class.attested?(foo_tap, "bar")).to be(true)
+      end
+    end
+
+    it "is made whatever another installed tap's `attestations.json` holds" do
+      [foo_tap, Tap.fetch("thirdparty", "other")].each { it.path.mkpath }
+      (foo_tap.path/Tap::HOMEBREW_TAP_ATTESTATIONS_FILE).write('{ "required": true }')
+      (Tap.fetch("thirdparty", "other").path/Tap::HOMEBREW_TAP_ATTESTATIONS_FILE).write("not JSON")
+      described_class.trust!(:tap, "thirdparty/foo")
+
+      expect(described_class.attested?(foo_tap, "bar")).to be(true)
+    end
+
+    it "is not made when a tap that does not say that it attests is trusted" do
+      foo_tap.path.mkpath
+      described_class.trust!(:tap, "thirdparty/foo")
+
+      expect(described_class.attested?(foo_tap, "bar")).to be(false)
+    end
+
+    it "is not kept for a tap that is not trusted" do
+      described_class.attested!(foo_tap, "bar")
+
+      expect(described_class.attested?(foo_tap, "bar")).to be(false)
+    end
+
+    it "is kept when the store is replaced by one that still trusts the tap" do
+      described_class.trust!(:tap, "thirdparty/foo")
+      described_class.attested!(foo_tap, "bar")
+      described_class.replace!([[:tap, "thirdparty/foo"]])
+
+      expect(described_class.attested?(foo_tap, "bar")).to be(true)
+    end
+
+    # Each of these ends the trust in the tap, which is then trusted afresh.
+    test_each_hash({
+      "untrusted"                                  => [:untrust!, :tap, "thirdparty/foo"],
+      "redirected"                                 => [:invalidate_tap_references!, "thirdparty/foo"],
+      "cleared with every trusted tap"             => [:clear!, :tap],
+      "left out of a store that replaces this one" => [:replace!, []],
+    }) do |ended, (end_trust, *arguments)|
+      it "is forgotten when the tap is #{ended}" do
+        described_class.trust!(:tap, "thirdparty/foo")
+        described_class.attested!(foo_tap, "bar")
+        described_class.public_send(end_trust, *arguments)
+        described_class.trust!(:tap, "thirdparty/foo")
+
+        expect(described_class.attested?(foo_tap, "bar")).to be(false)
+      end
+    end
+  end
+
   it "does not trust a custom-remote tap by its name but does by its remote URL", :aggregate_failures do
     tap = Tap.fetch("thirdparty", "custom")
     tap.path.mkpath

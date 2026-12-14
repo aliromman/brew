@@ -762,11 +762,21 @@ RSpec.describe Homebrew::DownloadQueue do
       it "fails the bottle without checking the attestation when the manifest cannot be downloaded",
          :aggregate_failures do
         bottle = cached_bottle
+        allow(Homebrew::Attestation).to receive(:attesting_tap?).and_return(true)
         expect(Utils::Attestation).not_to receive(:check_attestation)
 
         download_queue.enqueue(bottle, check_attestation: true)
         expect { download_queue.fetch }.to output(/network blew up/).to_stderr
         expect(download_queue.failed_downloads).to eq([bottle])
+      end
+
+      it "checks a bottle of a tap that does not attest without its own manifest when that cannot be downloaded" do
+        bottle = cached_bottle
+        allow(Homebrew::Attestation).to receive(:attesting_tap?).and_return(false)
+        expect(Utils::Attestation).to receive(:check_attestation).with(bottle, quiet: true)
+
+        download_queue.enqueue(bottle, check_attestation: true)
+        download_queue.fetch
       end
 
       it "reports a manifest with the wrong checksum as the manifest's failure" do

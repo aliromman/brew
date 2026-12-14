@@ -1318,6 +1318,13 @@ class Tap # rubocop:disable Metrics/ClassLength
     end
   end
 
+  # Whether this tap says that every one of its bottles has an attestation.
+  sig { returns(T::Boolean) }
+  def attestations_required?
+    (attestations_file = path/HOMEBREW_TAP_ATTESTATIONS_FILE).file? &&
+      JSON.parse(attestations_file.read)["required"] == true
+  end
+
   # Hash with tap migrations.
   sig { overridable.returns(T::Hash[String, String]) }
   def tap_migrations
