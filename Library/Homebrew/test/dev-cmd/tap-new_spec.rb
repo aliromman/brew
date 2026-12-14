@@ -10,7 +10,7 @@ RSpec.describe Homebrew::DevCmd::TapNew do
 
   it "keeps the registry token with the selected formulae in a GitHub Packages tap" do
     tap = Tap.fetch("homebrew", "packages")
-    described_class.new(["--no-git", "--github-packages", tap.name]).run
+    described_class.new(["--no-git", tap.name]).run
     steps = YAML.load_file(tap.path/".github/workflows/tests.yml").fetch("jobs").fetch("test-bot").fetch("steps")
 
     expect(steps.filter_map { |step| step["run"] if step.dig("env", "HOMEBREW_DOCKER_REGISTRY_TOKEN") })
@@ -25,6 +25,45 @@ RSpec.describe Homebrew::DevCmd::TapNew do
     YAML.parse(workflow)
     expect(workflow).to include(*required)
     expect(workflow).not_to include(*forbidden)
+  end
+
+  it "leaves GitHub Packages and the attestation bundle out of a GitHub Releases tap" do
+    tap = Tap.fetch("homebrew", "releases")
+    described_class.new(["--no-git", "--github-releases", tap.name]).run
+
+    expect((tap.path/".github/workflows").children.map(&:read).join)
+      .not_to include("packages: write", "ATTESTATION_BUNDLE", "--attestation-bundle", "--root-url=", "TAP_NEW_")
+  ensure
+    FileUtils.rm_rf(tap.path) if tap
+  end
+
+  it "publishes each bottle's attestation with it by default" do
+    tap = Tap.fetch("homebrew", "packages")
+    described_class.new(["--no-git", tap.name]).run
+    steps = YAML.load_file(tap.path/".github/workflows/publish.yml").fetch("jobs").fetch("pr-pull").fetch("steps")
+
+    expect(steps.map { |step| [step["id"], step.dig("env", "ATTESTATION_BUNDLE"), step["run"]] }.last(3)).to eq([
+      ["attest", nil, nil],
+      [nil, "${{ steps.attest.outputs.bundle-path }}",
+       'brew pr-upload --debug --attestation-bundle="$ATTESTATION_BUNDLE"'],
+      [nil, nil, nil],
+    ])
+  ensure
+    FileUtils.rm_rf(tap.path) if tap
+  end
+
+  test_each_hash({
+    "requires attestations in a GitHub Packages tap" => [],
+    "requires none in a GitHub Releases tap"         => ["--github-releases"],
+  }) do |declaration, options|
+    it declaration do
+      tap = Tap.fetch("homebrew", "declares")
+      described_class.new(["--no-git", *options, tap.name]).run
+
+      expect((tap.path/Tap::HOMEBREW_TAP_ATTESTATIONS_FILE).exist?).to be(options.empty?)
+    ensure
+      FileUtils.rm_rf(tap.path) if tap
+    end
   end
 
   it "initializes a new tap with a README file and GitHub Actions CI", :aggregate_failures, :integration_test do
@@ -52,8 +91,8 @@ RSpec.describe Homebrew::DevCmd::TapNew do
     expect_workflow(tap.path/".github/workflows/publish.yml", required: [
       "workflow_dispatch:", "description: Expected pull request head commit SHA (optional)",
       "attestations: write", "id-token: write", "id: pull_bottles",
-      'brew pr-pull --debug --retain-bottle-dir --tap="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA"',
-      'brew pr-pull --debug --retain-bottle-dir --tap="$GITHUB_REPOSITORY" "$PULL_REQUEST"',
+      'brew pr-pull --debug --no-upload --retain-bottle-dir --tap="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA"',
+      'brew pr-pull --debug --no-upload --retain-bottle-dir --tap="$GITHUB_REPOSITORY" "$PULL_REQUEST"',
       "name: Generate build provenance",
       'subject-path: "${{ steps.pull_bottles.outputs.bottle_path }}/*.tar.gz"'
     ], forbidden: ["HOMEBREW_DEVELOPER", "pull_request_target", "workflow_run", "gh pr view"])

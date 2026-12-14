@@ -3165,6 +3165,7 @@ _brew_tap_new() {
       --branch
       --debug
       --github-packages
+      --github-releases
       --help
       --no-git
       --quiet
